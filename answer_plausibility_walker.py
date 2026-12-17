@@ -1,4 +1,10 @@
-"""Layer 2 (Answer Plausibility) walker — Phase 1 seed.
+"""Layer 2 (Answer Plausibility) walker — Phase 1.
+
+Metric declarations and the pure R1-R7 rule engine live in
+truth_audit.py; this walker owns live reads/writes, cycle-history
+recording (metric_cycle_history), R7 named-label checks, and
+Layer 1 write-failure hardening (a write that does not land, or
+pg_available() False, fails the run instead of reporting green).
 
 Reads live Neon and evaluates the highest-value trio from
 docs/TRUTH_AUDIT_DESIGN.md against the metric inventory. Rules
@@ -56,6 +62,7 @@ import logging
 import sys
 
 import db
+import truth_audit
 
 
 WALKER_NAME = "answer_plausibility_walker"
@@ -103,14 +110,19 @@ def _emit(alarms, metric, rule, observed, expected_behavior,
         "last_change_at": last_change_at,
         "note": note,
     })
-    db.write_plausibility_alarm(
-        metric=metric,
-        rule=rule,
-        observed=observed,
-        expected_behavior=expected_behavior,
-        consecutive_cycles=consecutive_cycles,
-        last_change_at=last_change_at,
-        note=note,
+    # Layer 1 hardening: an alarm that did not land is a walker FAILURE,
+    # not a silent success (lending_snapshot no-op class).
+    db.require_write(
+        db.write_plausibility_alarm(
+            metric=metric,
+            rule=rule,
+            observed=observed,
+            expected_behavior=expected_behavior,
+            consecutive_cycles=consecutive_cycles,
+            last_change_at=last_change_at,
+            note=note,
+        ),
+        f"write_plausibility_alarm[{metric}/{rule}]",
     )
     logger.error(
         "PLAUSIBILITY ALARM metric=%s rule=%s observed=%s "
@@ -177,6 +189,17 @@ def _evaluate_rlusd(alarms):
     # most recent finalized row), never today's in-flight partial day.
     latest_finalized = history[0]
     prior_days = history[1:1 + R2_LOOKBACK_DAYS]
+
+    # Cycle history: one row per finalized day per RLUSD metric.
+    for field, label in (
+        ("xrpl_supply", "rlusd_xrpl_supply"),
+        ("eth_supply", "rlusd_eth_supply"),
+        ("xrpl_net_change_24h", "rlusd_xrpl_net_change_24h"),
+    ):
+        _record_daily_cycle(
+            alarms, label, latest_finalized.get(field),
+            latest_finalized["snapshot_date"],
+        )
 
     # Companion supply lookup by field.
     for change_field, supply_field, label in (
@@ -267,11 +290,15 @@ def _evaluate_analytics(alarms):
         # Watermark advances every run — capture whichever value came out
         # of this evaluation. Persisting the is_bot=TRUE snapshot too so
         # the accepted-drop budget accumulates correctly across restarts.
-        db.write_plausibility_watermark(
-            metric=metric_name,
-            value=obs_value,
-            extra={"is_bot_true_count": is_bot_now},
+        db.require_write(
+            db.write_plausibility_watermark(
+                metric=metric_name,
+                value=obs_value,
+                extra={"is_bot_true_count": is_bot_now},
+            ),
+            f"write_plausibility_watermark[{metric_name}]",
         )
+        _record_cycle(alarms, metric_name, obs_value)
 
 
 # ── R5: cross_check persistent disagreement ──────────────────────────────
@@ -336,6 +363,82 @@ def _evaluate_undeclared_walkers(alarms):
             )
 
 
+# ── Cycle history (R1/R3 storage) + R6 bounds on recorded metrics ───────
+def _record_cycle(alarms, metric, value):
+    """Record one observation in metric_cycle_history and evaluate the
+    declaration's cycle-based rules (R3 frozen, R6 bounds) over the
+    stored history plus this cycle. Write failure = walker failure."""
+    decl = truth_audit.declaration(metric)
+    history = db.read_metric_cycle_history(metric, limit=200)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if decl is not None:
+        cycle_decl = truth_audit.MetricDeclaration(
+            metric=decl.metric, page=decl.page, behaviour=decl.behaviour,
+            rules=tuple(r for r in decl.rules if r in ("R3", "R6")),
+            lower=decl.lower, upper=decl.upper,
+            window_seconds=decl.window_seconds,
+        )
+        for alarm in truth_audit.evaluate_metric(
+                cycle_decl, history + [(now, value)]):
+            _emit(alarms, **alarm)
+    db.require_write(
+        db.write_metric_cycle(metric, value, observed_at=now),
+        f"write_metric_cycle[{metric}]",
+    )
+
+
+def _record_daily_cycle(alarms, metric, value, snapshot_date):
+    """Record a finalized daily value once per snapshot_date (the walker
+    runs every 10 min; the finalized row changes once a day)."""
+    if value is None:
+        return
+    history = db.read_metric_cycle_history(metric, limit=5)
+    if history:
+        last_ts = history[-1][0]
+        last_day = (last_ts.date()
+                    if isinstance(last_ts, datetime.datetime) else last_ts)
+        if last_day == snapshot_date:
+            return
+    observed_at = datetime.datetime.combine(
+        snapshot_date, datetime.time.min, tzinfo=datetime.timezone.utc)
+    decl = truth_audit.declaration(metric)
+    if decl is not None:
+        cycle_decl = truth_audit.MetricDeclaration(
+            metric=decl.metric, page=decl.page, behaviour=decl.behaviour,
+            rules=tuple(r for r in decl.rules if r in ("R3", "R6")),
+            lower=decl.lower, upper=decl.upper,
+            window_seconds=decl.window_seconds,
+        )
+        full = db.read_metric_cycle_history(metric, limit=200)
+        for alarm in truth_audit.evaluate_metric(
+                cycle_decl, full + [(observed_at, float(value))]):
+            _emit(alarms, **alarm)
+    db.require_write(
+        db.write_metric_cycle(metric, value, observed_at=observed_at),
+        f"write_metric_cycle[{metric}]",
+    )
+
+
+# ── R7: duplicate named-account labels ───────────────────────────────────
+def _evaluate_named_labels(alarms):
+    """Same label on two distinct addresses = clobber bug (Reaper case)."""
+    import json
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "named_accounts.json")
+    try:
+        with open(path) as fh:
+            named = json.load(fh)
+    except (OSError, ValueError) as exc:
+        logger.warning("named_accounts.json unreadable: %s", exc)
+        return
+    labels = {addr: (info or {}).get("name")
+              for addr, info in named.items()}
+    decl = truth_audit.declaration("named_account_labels")
+    for alarm in truth_audit.evaluate_metric(decl, [], labels=labels):
+        _emit(alarms, **alarm)
+
+
 def main():
     logging.basicConfig(
         level=logging.INFO,
@@ -348,10 +451,17 @@ def main():
     message = None
     alarms = []
     try:
+        # Layer 1 hardening: pg unavailable means nothing this walker
+        # writes can land — that is a FAILURE, never a green run.
+        if not db.pg_available():
+            raise RuntimeError(
+                "pg_available() is False — plausibility writes cannot land"
+            )
         _evaluate_rlusd(alarms)
         _evaluate_analytics(alarms)
         _evaluate_cross_check_disagreements(alarms)
         _evaluate_undeclared_walkers(alarms)
+        _evaluate_named_labels(alarms)
         rule_counts = {}
         for a in alarms:
             rule_counts[a["rule"]] = rule_counts.get(a["rule"], 0) + 1
