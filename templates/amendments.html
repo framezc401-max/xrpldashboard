@@ -760,6 +760,14 @@
       "source_label": "xrpl.org · xrpld 3.4.0 release notes (2026-09-16)",
       "source_url": "https://xrpl.org/blog/2026/xrpld-3.4.0"
     },
+    "fixCleanup3_5_0": {
+      "kind": "fix",
+      "plain": _("A set of small fixes, not a new feature."),
+      "explain": _("Gathers amendment-gated fixes from the 3.5.0 release for signing, payments, Batch, the AMM, escrow, vaults and MPTs. For example: known-invalid Ed25519 public keys are rejected wherever a transaction supplies one; a payment can no longer charge more than its SendMax through amount overflow or rounding; and an all-or-nothing Batch whose inner transaction already used its sequence is rejected up front instead of paying the outer fee and then always failing."),
+      "summary": _("Bundles amendment-gated fixes shipped in xrpld 3.5.0 (2026-12-04), including: rejects known-invalid Ed25519 public key encodings and empty SigningPubKey in multi-signed sponsor/counterparty/batch signatures; rejects non-canonical Payment path elements; rejects all-or-nothing Batch with already-consumed inner sequence/ticket; int64 overflow detection for XRP/MPT amounts and exact MPT cost arithmetic so Payment cannot exceed SendMax; AMM LPToken authorization checks; malformed EscrowFinish condition/fulfillment rejection; VaultWithdraw transfer-fee charging; pseudo-account and MPT-flag invariants. The same release retires fixAMMv1_1 and marks XChainBridge and fixXChainRewardRounding obsolete."),
+      "source_label": "xrpl.org \u00b7 xrpld 3.5.0 release notes (2026-12-04)",
+      "source_url": "https://xrpl.org/blog/2026/xrpld-3.5.0"
+    },
     "LendingProtocolV1_1": {
       "kind": "feature",
       "plain": _("An add-on to the lending amendments."),
