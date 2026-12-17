@@ -2189,3 +2189,10 @@ jobs:
         env:
           DATABASE_URL: ""
         run: pytest tests/test_anchor_preflight_tree_gate.py -q
+
+      # Truth Audit Phase 1: declarations + pure R1-R7 rule engine against
+      # synthetic histories. Hermetic: no DB, no network.
+      - name: truth audit phase 1 rule engine (no DB, no network)
+        env:
+          DATABASE_URL: ""
+        run: pytest tests/test_truth_audit.py -q

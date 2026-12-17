@@ -886,6 +886,24 @@ pub.verify(bytes.fromhex(sig_ed25519), message)</code></pre>
     {{ _('Freshness contract for this section and the agent-tier surfaces') }} (<code>llms.txt</code>, <code>agents.json</code>, <code>openapi.json</code>): {{ _('last verified') }} <code>{{ agent_tier_methodology_last_verified }}</code>. {{ _('Bumped whenever the agent-tier surface changes.') }}
   </p>
 
+  <h2>{{ _('Truth audit — answer plausibility (Layer 2)') }}</h2>
+  <p>
+    {{ _('Every displayed number carries a declared expected behaviour — continuous wiggle, daily wiggle, step change, monotonic growth, legitimately flat, bounded, or binary — recorded in code in') }} <code>truth_audit.py</code>{{ _('. The') }} <code>answer_plausibility_walker</code> {{ _('evaluates observed values against those declarations every 10 minutes and records alarms in the named-failure format (metric, rule, observed, expected behaviour). The rules:') }}
+  </p>
+  <ul>
+    <li><strong>R1</strong> — {{ _('flat-when-should-wiggle: a metric identical across consecutive reads after prior activity.') }}</li>
+    <li><strong>R2</strong> — {{ _('zero-with-large-denominator: exactly zero while a related, active denominator is large.') }}</li>
+    <li><strong>R3</strong> — {{ _('frozen-across-cycles: a time-windowed metric identical for longer than its window.') }}</li>
+    <li><strong>R4</strong> — {{ _('monotonic-violated: a grow-only count decreases without a logged classifier cause.') }}</li>
+    <li><strong>R5</strong> — {{ _('discontinuity-without-cause: a one-cycle move beyond the declared threshold with no logged event.') }}</li>
+    <li><strong>R6</strong> — {{ _('out-of-declared-bounds: a value outside its declared range (for example, a negative price).') }}</li>
+    <li><strong>R7</strong> — {{ _('duplicate-label: the same named-account label appearing on two distinct addresses.') }}</li>
+  </ul>
+  <p>
+    {{ _('Rules over daily-wiggle and step-change metrics evaluate only finalized windows (yesterday-UTC and earlier); today\'s partial-day row is provisional by construction. Per-cycle observations are stored in') }} <code>metric_cycle_history</code> {{ _('so flat and frozen detection compares against previous cycles, not just the latest value. A walker whose writes do not land reports failure, never green. Design:') }}
+    <a href="https://github.com/Enkryptedx/xrpldashboard/blob/main/docs/TRUTH_AUDIT_DESIGN.md" target="_blank" rel="noopener noreferrer">{{ _('docs/TRUTH_AUDIT_DESIGN.md') }}</a>.
+  </p>
+
   <h2>{{ _('Versioning this page') }}</h2>
   <p>
     {{ _('This methodology page is part of the same git repository as the code. Any time the site\'s caching behavior, data sources, or methodology changes, the corresponding edit lands in this file in the same commit. The commit history of') }} <code>templates/methodology.html</code>

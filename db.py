@@ -8556,6 +8556,76 @@ def write_plausibility_watermark(metric, value, extra=None):
         return False
 
 
+def require_write(ok, label):
+    """Walker-success hardening (Truth Audit Layer 1): a write helper
+    returning False / 0 rows is a FAILURE, not a silent success.
+
+    Callers wrap their write path so this raises into the walker's outer
+    try/except, which records ok=False in walker_health — the fix for
+    the lending_snapshot silent no-op class (walker reported success
+    while pg_available() was False and nothing was written).
+    """
+    if not ok:
+        raise WriterConnUnavailable(
+            f"{label}: write did not land (pg_available={pg_available()})"
+        )
+    return ok
+
+
+# ─── Truth Audit Phase 1: metric cycle history ───────────────────────────
+# See migrations/2026_12_17_metric_cycle_history.sql for the schema.
+# One row per metric per walker cycle; R1/R3 evaluate previous N values.
+
+def write_metric_cycle(metric, value, observed_at=None):
+    """Append one cycle observation. Returns True only if a row landed."""
+    conn = _get_writer_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            if observed_at is None:
+                cur.execute(
+                    "INSERT INTO metric_cycle_history (metric, value) "
+                    "VALUES (%s, %s)",
+                    (metric, value),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO metric_cycle_history "
+                    "  (metric, value, observed_at) VALUES (%s, %s, %s)",
+                    (metric, value, observed_at),
+                )
+            return cur.rowcount > 0
+    except Exception as e:
+        _log_err(f"write_metric_cycle[{metric}]", e)
+        _drop_writer_conn()
+        return False
+
+
+def read_metric_cycle_history(metric, limit=50):
+    """Last `limit` observations for a metric, chronological order.
+
+    Returns [(observed_at, value), ...] oldest first — the shape
+    truth_audit.evaluate_metric consumes. Empty list when PG is
+    unavailable or the metric has no history yet.
+    """
+    if not pg_available():
+        return []
+    try:
+        with pg_connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT observed_at, value FROM metric_cycle_history "
+                "WHERE metric=%s ORDER BY observed_at DESC, id DESC "
+                "LIMIT %s",
+                (metric, limit),
+            )
+            rows = cur.fetchall()
+            return [(r[0], float(r[1]) if r[1] is not None else None)
+                    for r in reversed(rows)]
+    except Exception:
+        return []
+
+
 # ── Layer 3 (External Legitimacy) ────────────────────────────────────────────
 # See migrations/2026_07_22_cross_check.sql for the schema.
 
