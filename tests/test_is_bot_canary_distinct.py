@@ -50,6 +50,18 @@ _FIXTURE = os.path.join(
     _REPO, "tests", "fixtures", "is_bot_canary_legacy_pred.json"
 )
 
+#: Frozen clock for every build in this file. The behavioural-rule arms
+#: bind lookback timestamps derived from time.time() (contact/claims
+#: scanner thresholds), and _count_human_predicate re-derives the whole
+#: predicate internally — so a test comparing its bound params against a
+#: fixture built moments earlier compares two DIFFERENT wall-clock reads.
+#: If a second ticks between them the timestamps differ by one and the
+#: test flakes (CI run 50301458543, 2026-12-18: expected 1763039280,
+#: got 1763039281). Freezing the clock — the same pattern
+#: test_bot_filter_tier4_distinct.py uses — makes both reads identical
+#: and lets the tail timestamps be asserted exactly instead of by type.
+_FROZEN_NOW = 1700000000.0
+
 
 def _load_canary():
     """Import scripts/is_bot_canary.py by path (scripts/ is not a package)."""
@@ -67,8 +79,17 @@ def canary():
     return _load_canary()
 
 
-@pytest.fixture(scope="module")
-def built(canary):
+@pytest.fixture
+def built(canary, monkeypatch):
+    """Build the predicate under the frozen clock.
+
+    Function-scoped (not module) because monkeypatch is: the freeze must
+    still be active when a test re-derives the predicate through
+    _count_human_predicate, or the two builds read different seconds.
+    canary.time is the stdlib time module; monkeypatch restores it after
+    each test, exactly as the tier-4 sibling test does with db.time.
+    """
+    monkeypatch.setattr(canary.time, "time", lambda: _FROZEN_NOW)
     frag, params = canary._legacy_bot_pred()
     return frag, list(params)
 
@@ -170,10 +191,14 @@ def test_behavioural_rule_params_are_appended_last(built):
     one_round = list(db.BOT_PATH_PATTERNS) + list(db.BOT_UA_PATTERNS)
     tail = params[len(one_round) * 3:]
     assert len(tail) == 5, tail
+    # Exact under the frozen clock: each threshold is now minus its
+    # lookback. A wrong lookback constant or a swapped arm order fails
+    # here, not just a type drift.
+    assert tail[0] == int(_FROZEN_NOW) - db.CONTACT_SCANNER_LOOKBACK_DAYS * 86400
     assert tail[1] == db.CONTACT_SCANNER_PATH
+    assert tail[2] == int(_FROZEN_NOW) - db.CLAIMS_SCANNER_LOOKBACK_DAYS * 86400
     assert tail[3] == db.CLAIMS_SCANNER_PATH_PREFIX + "%"
     assert tail[4] == list(db.CLAIMS_REFERRER_HOSTS)
-    assert isinstance(tail[0], int) and isinstance(tail[2], int)
 
 
 # ── 4. all four classifier arms survive ──────────────────────────────────
