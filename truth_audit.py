@@ -15,6 +15,7 @@ Alarm dicts use the design doc's named-failure shape:
 from __future__ import annotations
 
 import datetime
+import math
 from dataclasses import dataclass
 
 # ── Behaviour taxonomy (design doc, Layer 2) ─────────────────────────────
@@ -98,8 +99,10 @@ _DECLARATIONS = [
     # /coverage
     _d("defined_tx_types_fraction", "/coverage", MONOTONIC_GROW,
        ["R4", "R6"], lower=0, upper=1),
-    _d("undeclared_walker_count", "/coverage", MONOTONIC_GROW, ["R4"],
-       note="grows toward 0; any increase = new walker, no declaration"),
+    _d("undeclared_walker_count", "/coverage", MONOTONIC_GROW, [],
+       note="grows toward 0; any increase = new walker, no declaration; "
+            "R4 would alarm on the decrease, so the walker checks "
+            "increase itself (_evaluate_undeclared_walkers)"),
     _d("stale_walker_count", "/coverage", DAILY_WIGGLE, ["R6"], lower=0),
     _d("honest_partial_count", "/coverage", LEGITIMATELY_FLAT, []),
     # /analytics
@@ -143,7 +146,7 @@ _DECLARATIONS = [
        lower=0),
     # /wallet/{addr}
     _d("wallet_xrp_balance", "/wallet", CONTINUOUS_WIGGLE, ["R6"], lower=0),
-    _d("wallet_reserve", "/wallet", LEGITIMATELY_FLAT, ["R6"],
+    _d("wallet_reserve", "/wallet", LEGITIMATELY_FLAT, ["R6"], lower=0,
        note="always positive; changes only on amendment"),
     _d("wallet_trustline_balance", "/wallet", DAILY_WIGGLE, ["R6"], lower=0),
 ]
@@ -293,11 +296,25 @@ def rule_r5(decl, observations, logged_cause=False):
 
 
 # ── R6 out-of-declared-bounds ────────────────────────────────────────────
+def _non_finite_alarm(decl, latest):
+    """NaN/inf is out of bounds by definition. Every comparison against
+    NaN is False, so without this check a NaN latest value silently
+    passes R1/R2/R4/R5/R6 — a displayed NaN must alarm, never pass."""
+    if isinstance(latest, float) and not math.isfinite(latest):
+        return _alarm(
+            decl, "R6_out_of_declared_bounds", latest, consecutive=1,
+            note="latest value is not finite (NaN/inf)")
+    return None
+
+
 def rule_r6(decl, observations):
     values = _values(observations)
     if not values:
         return []
     latest = values[-1]
+    alarm = _non_finite_alarm(decl, latest)
+    if alarm is not None:
+        return [alarm]
     if decl.lower is not None and latest < decl.lower:
         return [_alarm(
             decl, "R6_out_of_declared_bounds", latest, consecutive=1,
@@ -345,6 +362,14 @@ def evaluate_metric(decl, observations, *, denominator=None,
     applied first (R3 exempt — same-day stoppage is its jurisdiction).
     """
     alarms = []
+    # Non-finite latest value alarms even when R6 is not declared for
+    # this metric (rule_r6 covers the declared case; avoid double-fire).
+    if "R6" not in decl.rules:
+        values = _values(observations)
+        if values:
+            alarm = _non_finite_alarm(decl, values[-1])
+            if alarm is not None:
+                alarms.append(alarm)
     for rule in decl.rules:
         if rule == "R7":
             alarms.extend(rule_r7(decl, labels or {}))
