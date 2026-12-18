@@ -146,3 +146,26 @@ def test_daily_rule_ignores_partial_today():
         d, obs([5000, 4000, 0]), denominator=500_000_000,
         today_utc=datetime.date(2026, 7, 3))
     assert alarms == []
+
+
+# ── Bug check Dec 18, 2026 ───────────────────────────────────────────────
+def test_nan_latest_alarms_even_without_r6_declared():
+    # total_xrp_accounts declares R4/R5 only; NaN comparisons are all
+    # False, so it used to pass every rule silently.
+    d = decl("total_xrp_accounts")
+    assert "R6" not in d.rules
+    alarms = ta.evaluate_metric(d, obs([100.0, float("nan")]))
+    assert [a["rule"] for a in alarms] == ["R6_out_of_declared_bounds"]
+
+
+def test_inf_latest_alarms_via_r6_without_double_fire():
+    d = decl("xrp_usd_price")
+    alarms = ta.evaluate_metric(d, obs([1.0, float("inf")]))
+    assert [a["rule"] for a in alarms] == ["R6_out_of_declared_bounds"]
+
+
+def test_undeclared_walker_count_decrease_does_not_alarm():
+    # Count shrinking toward 0 is the healthy direction; R4 (alarm on
+    # decrease) was declared backwards for this metric.
+    d = decl("undeclared_walker_count")
+    assert ta.evaluate_metric(d, obs([3, 2, 1])) == []
